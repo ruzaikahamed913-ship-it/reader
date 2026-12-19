@@ -14,7 +14,7 @@ html{scroll-padding-top:env(safe-area-inset-top,0px)}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;touch-action:pan-x pan-y}
 body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);background:var(--bar);z-index:10}
-header{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:var(--bar);border-bottom:1px solid var(--bd);padding:8px 10px;display:flex;flex-direction:column;gap:6px}
+header{position:fixed;top:env(safe-area-inset-top,0px);left:0;right:0;z-index:5;background:var(--bar);border-bottom:1px solid var(--bd);padding:8px 10px;display:flex;flex-direction:column;gap:6px}
 .row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 button,label.btn,input.t{font:inherit;font-size:14px;border:1px solid var(--bd);background:var(--bg);color:var(--fg);border-radius:8px;padding:7px 11px;cursor:pointer}
 label.btn{background:var(--acc);color:#fff;border-color:var(--acc);font-weight:600}
@@ -32,9 +32,10 @@ main{padding:14px 10px 40px}
 #drop{max-width:520px;margin:10vh auto;text-align:center;border:2px dashed var(--bd);border-radius:16px;padding:32px 20px;color:var(--mut)}
 #drop h1{color:var(--fg);font-size:22px;margin:0 0 8px}
 #drop.over{border-color:var(--acc)}
-#pages{display:flex;flex-direction:column;gap:12px;overflow-x:auto}
+#pages{display:flex;flex-direction:column;gap:12px;width:max-content;min-width:100%}
 .pg{position:relative;flex:none;margin:0 auto;background:#fff;box-shadow:0 1px 6px rgba(0,0,0,.25)}
 .night .pg{background:#111}
+.pg canvas{position:absolute;left:0;top:0;width:100%;height:100%}
 .night .pg canvas{filter:invert(1) hue-rotate(180deg)}
 .tl{position:absolute;inset:0;overflow:hidden;line-height:1}
 .tl span,.tl br{color:transparent;position:absolute;white-space:pre;cursor:text;transform-origin:0 0}
@@ -69,6 +70,7 @@ main{padding:14px 10px 40px}
     <button id="sp">‹</button><button id="sn">›</button><span id="sc"></span><button id="sx">✕</button>
   </div>
 </header>
+<div id="hsp"></div>
 <main>
   <div id="drop"><h1>PDF Reader</h1><p>PDF, Word (.docx), text and image files.<br>No ads. Files never leave your device.</p><p>Tap <b>Open</b> to choose a file.</p></div>
   <div id="pages"></div><div id="doc" hidden></div><div id="msg" hidden></div>
@@ -81,6 +83,7 @@ main{padding:14px 10px 40px}
 const $=id=>document.getElementById(id);
 const pagesEl=$('pages'),docEl=$('doc'),dropEl=$('drop'),msg=$('msg'),tools=$('tools'),info=$('info'),sbar=$('sbar'),pn=$('pn');
 try{pdfjsLib.GlobalWorkerOptions.workerSrc='lib/pdf.worker.min.js';}catch(e){}
+try{new ResizeObserver(()=>{$('hsp').style.height=$('hdr').offsetHeight+'px';}).observe($('hdr'));}catch(e){}
 const MIN=.5,MAX=3;
 let pdf=null,zoom=1,docZoom=1,token=0,mode='',pgs=[],fkey='',curPage=1,texts=null,matches=[],mi=-1,query='',saveT=0;
 const cur=()=>mode==='pdf'?zoom:docZoom;
@@ -100,35 +103,50 @@ const io=new IntersectionObserver(es=>es.forEach(en=>{const pg=en.target;
   else if(pg._done&&!pg._busy){pg.textContent='';pg._done=false;pg._divs=null;}
 }),{rootMargin:'1500px 0px'});
 function hl(pg){if(!pg._divs)return;pg._divs.forEach(d=>d.classList.toggle('hl',!!query&&d.textContent.toLowerCase().includes(query)));}
+let baseW=800,zt=0;
 async function draw(pg){
-  const o=pg._o;if(!o||pg._done)return;pg._done=true;pg._busy=true;
+  if(!pg._o)return;
+  if(pg._busy){pg._again=true;return;}
+  pg._busy=true;pg._done=true;
   try{
-    const c=document.createElement('canvas');c.width=o.v.width;c.height=o.v.height;c.style.cssText='display:block;width:100%;height:100%';
-    pg.appendChild(c);
-    await o.p.render({canvasContext:c.getContext('2d'),viewport:o.v}).promise;
-    const tc=await o.p.getTextContent();
-    const tl=document.createElement('div');tl.className='tl';tl.style.setProperty('--scale-factor',o.s);
-    pg.appendChild(tl);const divs=[];
-    await pdfjsLib.renderTextLayer({textContentSource:tc,container:tl,viewport:o.vc,textDivs:divs}).promise;
-    pg._divs=divs;hl(pg);
+    do{
+      pg._again=false;
+      const z=zoom,p=pg._o.p,s=baseW/pg._o.w0*z,dpr=Math.min(window.devicePixelRatio||1,2);
+      const vc=p.getViewport({scale:s});
+      let v=p.getViewport({scale:s*dpr});
+      if(v.width*v.height>16e6)v=p.getViewport({scale:s*dpr*Math.sqrt(16e6/(v.width*v.height))});
+      const c=document.createElement('canvas');c.width=v.width;c.height=v.height;c.style.visibility='hidden';
+      const tl=document.createElement('div');tl.className='tl';tl.style.setProperty('--scale-factor',s);tl.style.visibility='hidden';
+      const old=[...pg.children];
+      pg.append(c,tl);
+      await p.render({canvasContext:c.getContext('2d'),viewport:v}).promise;
+      const divs=[];
+      try{const tc=await p.getTextContent();await pdfjsLib.renderTextLayer({textContentSource:tc,container:tl,viewport:vc,textDivs:divs}).promise;}catch(e){}
+      old.forEach(e=>e.remove());c.style.visibility='';tl.style.visibility='';
+      pg._divs=divs;hl(pg);
+      if(z!==zoom)pg._again=true;
+    }while(pg._again);
   }catch(e){}
   pg._busy=false;
 }
+function layout(pg){
+  const s=baseW/pg._o.w0*zoom;
+  pg.style.width=pg._o.w0*s+'px';pg.style.height=pg._o.h0*s+'px';
+  const t=pg.querySelector('.tl');if(t)t.style.visibility='hidden';
+}
 async function buildPdf(){
   const my=++token;pagesEl.innerHTML='';pgs=[];showInfo();
-  const base=Math.min(document.documentElement.clientWidth-20,900),dpr=Math.min(window.devicePixelRatio||1,2);
+  baseW=Math.min(document.documentElement.clientWidth-20,900);
   for(let i=1;i<=pdf.numPages;i++){
     const p=await pdf.getPage(i);if(my!==token)return;
-    const v0=p.getViewport({scale:1}),s=base/v0.width*zoom,vc=p.getViewport({scale:s});
-    let v=p.getViewport({scale:s*dpr});
-    if(v.width*v.height>16e6)v=p.getViewport({scale:s*dpr*Math.sqrt(16e6/(v.width*v.height))});
-    const pg=document.createElement('div');pg.className='pg';pg.style.width=vc.width+'px';pg.style.height=vc.height+'px';
-    pg._o={p,v,vc,s};pagesEl.appendChild(pg);pgs.push(pg);io.observe(pg);
+    const v0=p.getViewport({scale:1});
+    const pg=document.createElement('div');pg.className='pg';pg._o={p,w0:v0.width,h0:v0.height};
+    layout(pg);pagesEl.appendChild(pg);pgs.push(pg);io.observe(pg);
   }
 }
 
 /* page navigation + resume */
-function goPage(n){n=Math.max(1,Math.min(pgs.length,n|0));const p=pgs[n-1];if(!p)return;window.scrollTo(0,p.getBoundingClientRect().top+scrollY-$('hdr').offsetHeight-8);}
+function goPage(n){n=Math.max(1,Math.min(pgs.length,n|0));const p=pgs[n-1];if(!p)return;window.scrollTo(scrollX,p.getBoundingClientRect().top+scrollY-$('hdr').offsetHeight-8);}
 function track(){
   if(mode!=='pdf'||!pgs.length)return;
   const y=$('hdr').offsetHeight+30;let c=pgs.length;
@@ -142,15 +160,20 @@ pn.addEventListener('keydown',e=>{if(e.key==='Enter')pn.blur();});
 $('pp').onclick=()=>goPage(curPage-1);$('pnx').onclick=()=>goPage(curPage+1);
 
 /* zoom */
-async function applyZoom(nz,cx,cy){
+function applyZoom(nz,cx,cy){
   nz=Math.min(MAX,Math.max(MIN,nz));
   if(mode==='pdf'){
     pagesEl.style.transform='';
-    const rr=nz/zoom;if(Math.abs(rr-1)<.01)return;
-    const r=pagesEl.getBoundingClientRect();
-    const fx=pagesEl.scrollLeft+cx-r.left,fy=cy-r.top,topDoc=r.top+window.scrollY;
-    zoom=nz;await buildPdf();
-    pagesEl.scrollLeft=fx*rr-(cx-r.left);window.scrollTo(0,topDoc+fy*rr-cy);track();
+    if(!pgs.length||Math.abs(nz/zoom-1)<.01)return;
+    let a=pgs[pgs.length-1];
+    for(const g of pgs){if(g.getBoundingClientRect().bottom>cy){a=g;break;}}
+    const r0=a.getBoundingClientRect(),fx=(cx-r0.left)/r0.width,fy=(cy-r0.top)/r0.height;
+    zoom=nz;pgs.forEach(layout);showInfo();
+    const r1=a.getBoundingClientRect();
+    window.scrollBy(r1.left+fx*r1.width-cx,r1.top+fy*r1.height-cy);
+    track();
+    clearTimeout(zt);zt=setTimeout(()=>pgs.forEach(g=>{if(g._done)draw(g);}),120);
+    clearTimeout(saveT);saveT=setTimeout(()=>{try{localStorage.setItem('rd:'+fkey,JSON.stringify({p:curPage,z:zoom}));}catch(e){}},500);
   }else if(mode==='doc'){docZoom=nz;docEl.style.fontSize=16*nz+'px';showInfo();}
 }
 $('zi').onclick=()=>applyZoom(cur()*1.25,innerWidth/2,innerHeight/2);
